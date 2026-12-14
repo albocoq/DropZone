@@ -1,49 +1,40 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect } from "react";
+import AppHeader from "./components/layout/AppHeader";
+import NearbyDevices from "./components/devices/NearbyDevices";
+import RecentTransfers from "./components/transfers/RecentTransfers";
+import TransferDropzone from "./components/transfers/TransferDropzone";
+import { useDiscovery } from "./features/discovery/useDiscovery";
+import { useDeviceStore } from "./stores/deviceStore";
 import "./App.css";
 
 function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+  useDiscovery();
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+  const devices = useDeviceStore((state) => state.devices);
+  const selectedDeviceId = useDeviceStore((state) => state.selectedDeviceId);
+  const selectDevice = useDeviceStore((state) => state.selectDevice);
+
+  useEffect(() => {
+    if (selectedDeviceId === null && devices.length > 0) {
+      selectDevice(devices[0].id);
+    }
+  }, [devices, selectedDeviceId, selectDevice]);
+
+  const selectedDevice =
+    devices.find((device) => device.id === selectedDeviceId) ?? null;
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
+    <main className="app-shell">
+      <AppHeader />
+      <div className="app-content">
+        <TransferDropzone targetDevice={selectedDevice} />
+        <NearbyDevices
+          devices={devices}
+          selectedDeviceId={selectedDeviceId}
+          onSelectDevice={selectDevice}
         />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
+        <RecentTransfers />
+      </div>
     </main>
   );
 }

@@ -25,9 +25,19 @@ pub fn run() {
                 return Err(std::io::Error::other("failed to register application state").into());
             }
 
+            let discovery_state = discovery::DiscoveryState::default();
+            if !app.manage(discovery_state.clone()) {
+                return Err(std::io::Error::other("failed to register discovery state").into());
+            }
+            discovery::start(app.handle().clone(), discovery_state)?;
+
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet, commands::check_app_ready])
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            commands::check_app_ready,
+            discovery::get_discovered_devices
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

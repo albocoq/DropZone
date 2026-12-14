@@ -11,3 +11,8 @@ export interface LocalDevice {
   trusted: boolean;
   status: DeviceStatus;
 }
+
+export type DiscoveredDevice = Pick<
+  LocalDevice,
+  "id" | "displayName" | "os" | "ip" | "port"
+>;
