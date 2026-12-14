@@ -1,9 +1,10 @@
 use std::{path::PathBuf, sync::Arc};
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::{
+    discovery::DiscoveryState,
     networking,
     security::{
         DeviceIdentity, DeviceIdentityView, PairingSessions, PendingPairingView, local_device_name,
@@ -16,6 +17,7 @@ pub struct AppState {
     database_path: PathBuf,
     identity: Arc<DeviceIdentity>,
     pairing_sessions: PairingSessions,
+    incoming_transfers: networking::IncomingTransfers,
 }
 
 impl AppState {
@@ -24,6 +26,7 @@ impl AppState {
             database_path,
             identity,
             pairing_sessions: PairingSessions::default(),
+            incoming_transfers: networking::IncomingTransfers::default(),
         }
     }
 
@@ -37,6 +40,10 @@ impl AppState {
 
     pub fn pairing_sessions(&self) -> PairingSessions {
         self.pairing_sessions.clone()
+    }
+
+    pub fn incoming_transfers(&self) -> networking::IncomingTransfers {
+        self.incoming_transfers.clone()
     }
 }
 
@@ -121,4 +128,60 @@ pub fn list_trusted_devices(state: State<'_, AppState>) -> Result<Vec<TrustedDev
 pub fn revoke_trusted_device(device_id: String, state: State<'_, AppState>) -> Result<(), String> {
     storage::revoke_trusted_device(state.database_path(), &device_id)
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn start_file_transfers(
+    device_id: String,
+    paths: Vec<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    discovery: State<'_, DiscoveryState>,
+) -> Result<Vec<String>, String> {
+    if device_id.trim().is_empty() || paths.is_empty() {
+        return Err("target device and at least one source file are required".to_string());
+    }
+    let trusted_devices =
+        storage::list_trusted_devices(state.database_path()).map_err(|error| error.to_string())?;
+    if !trusted_devices
+        .iter()
+        .any(|device| device.device_id == device_id)
+    {
+        return Err("file transfers are only allowed to trusted devices".to_string());
+    }
+
+    let target = discovery
+        .snapshot()?
+        .into_iter()
+        .find(|device| device.id == device_id)
+        .ok_or_else(|| "target device is no longer available on the LAN".to_string())?;
+    let tls_fingerprint = target
+        .tls_fingerprint
+        .ok_or_else(|| "target device does not advertise a TLS fingerprint".to_string())?;
+    let paths = paths.into_iter().map(PathBuf::from).collect();
+
+    networking::start_file_transfers(app, target.ip, target.port, tls_fingerprint, paths).await
+}
+
+#[tauri::command]
+pub fn list_pending_incoming_transfers(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::transfer::TransferOffer>, String> {
+    state.incoming_transfers.list()
+}
+
+#[tauri::command]
+pub fn accept_incoming_transfer(
+    transfer_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.incoming_transfers.resolve(&transfer_id, true)
+}
+
+#[tauri::command]
+pub fn reject_incoming_transfer(
+    transfer_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.incoming_transfers.resolve(&transfer_id, false)
 }

@@ -6,7 +6,9 @@ import PairingModal from "./components/devices/PairingModal";
 import RecentTransfers from "./components/transfers/RecentTransfers";
 import TransferDropzone from "./components/transfers/TransferDropzone";
 import { useDiscovery } from "./features/discovery/useDiscovery";
+import { useTransferEvents } from "./features/transfers/useTransferEvents";
 import { confirmPairing, startPairing } from "./services/pairing";
+import { startFileTransfers } from "./services/transfers";
 import { useDeviceStore } from "./stores/deviceStore";
 import type { LocalDevice, PairingSession } from "./types/device";
 import "./App.css";
@@ -23,6 +25,7 @@ interface PairingDialogState {
 
 function App() {
   useDiscovery();
+  const transferEvents = useTransferEvents();
 
   const devices = useDeviceStore((state) => state.devices);
   const selectedDeviceId = useDeviceStore((state) => state.selectedDeviceId);
@@ -179,17 +182,35 @@ function App() {
   const selectedDevice =
     devices.find((device) => device.id === selectedDeviceId) ?? null;
 
+  const handleSendFiles = useCallback(
+    async (paths: string[]) => {
+      if (!selectedDevice) {
+        throw new Error("Choisis un appareil cible avant l’envoi.");
+      }
+      await startFileTransfers(selectedDevice.id, paths);
+    },
+    [selectedDevice],
+  );
+
   return (
     <main className="app-shell">
       <AppHeader />
       <div className="app-content">
-        <TransferDropzone targetDevice={selectedDevice} />
+        <TransferDropzone
+          targetDevice={selectedDevice}
+          onSendFiles={handleSendFiles}
+        />
         <NearbyDevices
           devices={devices}
           selectedDeviceId={selectedDeviceId}
           onSelectDevice={handleSelectDevice}
         />
-        <RecentTransfers />
+        <RecentTransfers
+          transfers={transferEvents.transfers}
+          incomingOffers={transferEvents.offers}
+          onAccept={transferEvents.accept}
+          onReject={transferEvents.reject}
+        />
       </div>
       {pairingDialog && (
         <PairingModal

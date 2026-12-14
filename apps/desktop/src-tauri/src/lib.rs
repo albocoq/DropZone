@@ -15,6 +15,7 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             use tauri::Manager;
 
@@ -61,9 +62,12 @@ pub fn run() {
                 security::load_or_create_identity(profile.as_deref())
                     .map_err(std::io::Error::other)?,
             );
+            let (transfer_tls_acceptor, tls_fingerprint) =
+                networking::create_transfer_tls_acceptor().map_err(std::io::Error::other)?;
 
             let application_state = commands::AppState::new(database_path, identity.clone());
             let pairing_sessions = application_state.pairing_sessions();
+            let incoming_transfers = application_state.incoming_transfers();
             if !app.manage(application_state) {
                 return Err(std::io::Error::other("failed to register application state").into());
             }
@@ -72,18 +76,24 @@ pub fn run() {
             if !app.manage(discovery_state.clone()) {
                 return Err(std::io::Error::other("failed to register discovery state").into());
             }
+            let received_files_dir = app.path().app_data_dir()?.join("received-files");
+            std::fs::create_dir_all(&received_files_dir)?;
             networking::start_pairing_listener(
                 app.handle().clone(),
                 identity.clone(),
                 security::local_device_name(),
                 pairing_sessions,
                 pairing_port,
+                transfer_tls_acceptor,
+                received_files_dir,
+                incoming_transfers,
             )?;
             discovery::start(
                 app.handle().clone(),
                 discovery_state,
                 identity.device_id.clone(),
                 pairing_port,
+                tls_fingerprint,
             )?;
 
             Ok(())
@@ -97,6 +107,10 @@ pub fn run() {
             commands::confirm_pairing,
             commands::list_trusted_devices,
             commands::revoke_trusted_device,
+            commands::start_file_transfers,
+            commands::list_pending_incoming_transfers,
+            commands::accept_incoming_transfer,
+            commands::reject_incoming_transfer,
             discovery::get_discovered_devices
         ])
         .run(tauri::generate_context!())

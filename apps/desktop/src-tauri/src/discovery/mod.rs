@@ -20,6 +20,7 @@ pub struct DiscoveredDevice {
     pub os: String,
     pub ip: String,
     pub port: u16,
+    pub tls_fingerprint: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -51,6 +52,7 @@ pub fn start(
     state: DiscoveryState,
     device_id: String,
     pairing_port: u16,
+    tls_fingerprint: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let daemon = ServiceDaemon::new()?;
     let display_name = crate::security::local_device_name();
@@ -62,6 +64,7 @@ pub fn start(
         ("id", device_id.as_str()),
         ("displayName", display_name.as_str()),
         ("os", os),
+        ("tlsFingerprint", tls_fingerprint.as_str()),
     ];
     let service = ServiceInfo::new(
         SERVICE_TYPE,
@@ -128,6 +131,9 @@ fn update_device(state: &DiscoveryState, local_device_id: &str, service: &Resolv
         },
         ip,
         port: service.port,
+        tls_fingerprint: service
+            .get_property_val_str("tlsFingerprint")
+            .map(str::to_string),
     };
 
     match state.devices.write() {
