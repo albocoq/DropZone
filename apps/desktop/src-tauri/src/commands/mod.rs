@@ -1,4 +1,7 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -18,15 +21,21 @@ pub struct AppState {
     identity: Arc<DeviceIdentity>,
     pairing_sessions: PairingSessions,
     incoming_transfers: networking::IncomingTransfers,
+    receive_settings: Arc<RwLock<networking::ReceiveSettings>>,
 }
 
 impl AppState {
-    pub fn new(database_path: PathBuf, identity: Arc<DeviceIdentity>) -> Self {
+    pub fn new(
+        database_path: PathBuf,
+        identity: Arc<DeviceIdentity>,
+        receive_settings: networking::ReceiveSettings,
+    ) -> Self {
         Self {
             database_path,
             identity,
             pairing_sessions: PairingSessions::default(),
             incoming_transfers: networking::IncomingTransfers::default(),
+            receive_settings: Arc::new(RwLock::new(receive_settings)),
         }
     }
 
@@ -45,12 +54,32 @@ impl AppState {
     pub fn incoming_transfers(&self) -> networking::IncomingTransfers {
         self.incoming_transfers.clone()
     }
+
+    pub fn receive_settings(&self) -> Arc<RwLock<networking::ReceiveSettings>> {
+        self.receive_settings.clone()
+    }
 }
 
 #[derive(Serialize)]
 pub struct ReadinessStatus {
     pub ready: bool,
     pub database: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiveSettingsView {
+    destination_dir: String,
+    receiving_enabled: bool,
+}
+
+impl From<&networking::ReceiveSettings> for ReceiveSettingsView {
+    fn from(settings: &networking::ReceiveSettings) -> Self {
+        Self {
+            destination_dir: settings.destination_dir.to_string_lossy().into_owned(),
+            receiving_enabled: settings.receiving_enabled,
+        }
+    }
 }
 
 #[tauri::command]
@@ -128,6 +157,65 @@ pub fn list_trusted_devices(state: State<'_, AppState>) -> Result<Vec<TrustedDev
 pub fn revoke_trusted_device(device_id: String, state: State<'_, AppState>) -> Result<(), String> {
     storage::revoke_trusted_device(state.database_path(), &device_id)
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn get_receive_settings(state: State<'_, AppState>) -> Result<ReceiveSettingsView, String> {
+    let settings = state
+        .receive_settings
+        .read()
+        .map_err(|_| "receive settings lock is poisoned".to_string())?;
+    Ok(ReceiveSettingsView::from(&*settings))
+}
+
+#[tauri::command]
+pub fn set_receive_directory(
+    destination_dir: String,
+    state: State<'_, AppState>,
+) -> Result<ReceiveSettingsView, String> {
+    let directory = std::fs::canonicalize(&destination_dir)
+        .map_err(|error| format!("could not resolve receive directory: {error}"))?;
+    if !directory
+        .metadata()
+        .map_err(|error| format!("could not inspect receive directory: {error}"))?
+        .is_dir()
+    {
+        return Err("receive destination must be a directory".to_string());
+    }
+    let mut settings = state
+        .receive_settings
+        .write()
+        .map_err(|_| "receive settings lock is poisoned".to_string())?;
+    let directory_string = directory.to_string_lossy().into_owned();
+    storage::set_setting(
+        state.database_path(),
+        "receive_destination",
+        &directory_string,
+    )
+    .map_err(|error| error.to_string())?;
+
+    settings.destination_dir = directory;
+    Ok(ReceiveSettingsView::from(&*settings))
+}
+
+#[tauri::command]
+pub fn set_receiving_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<ReceiveSettingsView, String> {
+    let mut settings = state
+        .receive_settings
+        .write()
+        .map_err(|_| "receive settings lock is poisoned".to_string())?;
+    storage::set_setting(
+        state.database_path(),
+        "receiving_enabled",
+        if enabled { "true" } else { "false" },
+    )
+    .map_err(|error| error.to_string())?;
+
+    settings.receiving_enabled = enabled;
+    Ok(ReceiveSettingsView::from(&*settings))
 }
 
 #[tauri::command]

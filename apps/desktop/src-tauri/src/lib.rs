@@ -5,6 +5,8 @@ pub mod security;
 pub mod storage;
 pub mod transfer;
 
+use std::path::PathBuf;
+
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -65,9 +67,61 @@ pub fn run() {
             let (transfer_tls_acceptor, tls_fingerprint) =
                 networking::create_transfer_tls_acceptor().map_err(std::io::Error::other)?;
 
-            let application_state = commands::AppState::new(database_path, identity.clone());
+            let received_files_dir = app.path().app_data_dir()?.join("received-files");
+            std::fs::create_dir_all(&received_files_dir)?;
+            let default_destination = std::fs::canonicalize(&received_files_dir)?;
+            let destination_dir = match storage::get_setting(&database_path, "receive_destination")?
+            {
+                Some(path) => {
+                    let path = PathBuf::from(path);
+                    let resolved = std::fs::canonicalize(&path).map_err(|error| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("configured receive directory is unavailable: {error}"),
+                        )
+                    })?;
+                    if !resolved.is_dir() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "configured receive destination is not a directory",
+                        )
+                        .into());
+                    }
+                    resolved
+                }
+                None => {
+                    storage::set_setting(
+                        &database_path,
+                        "receive_destination",
+                        &default_destination.to_string_lossy(),
+                    )?;
+                    default_destination
+                }
+            };
+            let receiving_enabled = match storage::get_setting(&database_path, "receiving_enabled")?
+            {
+                Some(value) => value.parse::<bool>().map_err(|error| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("configured receive mode is invalid: {error}"),
+                    )
+                })?,
+                None => {
+                    storage::set_setting(&database_path, "receiving_enabled", "true")?;
+                    true
+                }
+            };
+            let application_state = commands::AppState::new(
+                database_path,
+                identity.clone(),
+                networking::ReceiveSettings {
+                    destination_dir,
+                    receiving_enabled,
+                },
+            );
             let pairing_sessions = application_state.pairing_sessions();
             let incoming_transfers = application_state.incoming_transfers();
+            let receive_settings = application_state.receive_settings();
             if !app.manage(application_state) {
                 return Err(std::io::Error::other("failed to register application state").into());
             }
@@ -76,8 +130,6 @@ pub fn run() {
             if !app.manage(discovery_state.clone()) {
                 return Err(std::io::Error::other("failed to register discovery state").into());
             }
-            let received_files_dir = app.path().app_data_dir()?.join("received-files");
-            std::fs::create_dir_all(&received_files_dir)?;
             networking::start_pairing_listener(
                 app.handle().clone(),
                 identity.clone(),
@@ -85,7 +137,7 @@ pub fn run() {
                 pairing_sessions,
                 pairing_port,
                 transfer_tls_acceptor,
-                received_files_dir,
+                receive_settings,
                 incoming_transfers,
             )?;
             discovery::start(
@@ -107,6 +159,9 @@ pub fn run() {
             commands::confirm_pairing,
             commands::list_trusted_devices,
             commands::revoke_trusted_device,
+            commands::get_receive_settings,
+            commands::set_receive_directory,
+            commands::set_receiving_enabled,
             commands::start_file_transfers,
             commands::list_pending_incoming_transfers,
             commands::accept_incoming_transfer,

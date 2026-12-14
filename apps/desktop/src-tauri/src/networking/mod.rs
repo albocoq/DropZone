@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
 
@@ -50,6 +50,12 @@ pub struct TransferProgress {
     pub bytes_transferred: u64,
     pub total_bytes: u64,
     pub bytes_per_second: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReceiveSettings {
+    pub destination_dir: PathBuf,
+    pub receiving_enabled: bool,
 }
 
 #[derive(Clone, Default)]
@@ -515,7 +521,7 @@ pub fn start_pairing_listener(
     sessions: PairingSessions,
     pairing_port: u16,
     transfer_tls_acceptor: TlsAcceptor,
-    received_files_dir: PathBuf,
+    receive_settings: Arc<RwLock<ReceiveSettings>>,
     incoming_transfers: IncomingTransfers,
 ) -> Result<(), std::io::Error> {
     let address = SocketAddr::from(([0, 0, 0, 0], pairing_port));
@@ -530,7 +536,7 @@ pub fn start_pairing_listener(
                     let device_name = device_name.clone();
                     let sessions = sessions.clone();
                     let transfer_tls_acceptor = transfer_tls_acceptor.clone();
-                    let received_files_dir = received_files_dir.clone();
+                    let receive_settings = receive_settings.clone();
                     let incoming_transfers = incoming_transfers.clone();
                     tauri::async_runtime::spawn(async move {
                         let result = receive_connection(
@@ -540,7 +546,7 @@ pub fn start_pairing_listener(
                             device_name,
                             sessions,
                             transfer_tls_acceptor,
-                            received_files_dir,
+                            receive_settings,
                             incoming_transfers,
                             peer_address,
                         )
@@ -568,7 +574,7 @@ async fn receive_connection(
     device_name: String,
     sessions: PairingSessions,
     transfer_tls_acceptor: TlsAcceptor,
-    received_files_dir: PathBuf,
+    receive_settings: Arc<RwLock<ReceiveSettings>>,
     incoming_transfers: IncomingTransfers,
     peer_address: SocketAddr,
 ) -> Result<(), String> {
@@ -587,11 +593,21 @@ async fn receive_connection(
         let offer_progress = progress.clone();
         let offer_app = app.clone();
         let offer_transfers = incoming_transfers.clone();
+        let offer_settings = receive_settings.clone();
         let on_offer = move |offer: crate::transfer::TransferOffer| {
             let progress = offer_progress.clone();
             let app = offer_app.clone();
             let transfers = offer_transfers.clone();
+            let settings = offer_settings.clone();
             async move {
+                let receiving_enabled = settings
+                    .read()
+                    .map_err(|_| "receive settings lock is poisoned".to_string())?
+                    .receiving_enabled;
+                if !receiving_enabled {
+                    return Ok(false);
+                }
+
                 let mut reporter = TransferProgressReporter::new(
                     app.clone(),
                     offer.transfer_id.clone(),
@@ -644,6 +660,11 @@ async fn receive_connection(
             }
             Err(error) => tracing::error!(%error, "Transfer progress lock is poisoned"),
         };
+        let received_files_dir = receive_settings
+            .read()
+            .map_err(|_| "receive settings lock is poisoned".to_string())?
+            .destination_dir
+            .clone();
         let received = crate::transfer::receive_file(
             &mut tls_stream,
             &received_files_dir,

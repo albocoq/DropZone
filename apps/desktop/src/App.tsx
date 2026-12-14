@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import AppHeader from "./components/layout/AppHeader";
+import AppHeader, { type AppView } from "./components/layout/AppHeader";
 import NearbyDevices from "./components/devices/NearbyDevices";
 import PairingModal from "./components/devices/PairingModal";
+import TrustedDevices from "./components/devices/TrustedDevices";
+import ReceiveSettingsPanel from "./components/settings/ReceiveSettingsPanel";
 import RecentTransfers from "./components/transfers/RecentTransfers";
 import TransferDropzone from "./components/transfers/TransferDropzone";
 import { useDiscovery } from "./features/discovery/useDiscovery";
@@ -35,6 +37,7 @@ function App() {
   const selectDevice = useDeviceStore((state) => state.selectDevice);
   const setDeviceTrusted = useDeviceStore((state) => state.setDeviceTrusted);
   const pairingAttempt = useRef(0);
+  const [activeView, setActiveView] = useState<AppView>("transfers");
   const [pairingDialog, setPairingDialog] =
     useState<PairingDialogState | null>(null);
 
@@ -194,23 +197,38 @@ function App() {
 
   return (
     <main className="app-shell">
-      <AppHeader />
+      <AppHeader activeView={activeView} onNavigate={setActiveView} />
       <div className="app-content">
-        <TransferDropzone
-          targetDevice={selectedDevice}
-          onSendFiles={handleSendFiles}
-        />
-        <NearbyDevices
-          devices={devices}
-          selectedDeviceId={selectedDeviceId}
-          onSelectDevice={handleSelectDevice}
-        />
-        <RecentTransfers
-          transfers={transferEvents.transfers}
-          incomingOffers={transferEvents.offers}
-          onAccept={transferEvents.accept}
-          onReject={transferEvents.reject}
-        />
+        {activeView === "transfers" && (
+          <>
+            <TransferDropzone
+              targetDevice={selectedDevice}
+              onSendFiles={handleSendFiles}
+            />
+            <NearbyDevices
+              devices={devices}
+              selectedDeviceId={selectedDeviceId}
+              onSelectDevice={handleSelectDevice}
+            />
+            <RecentTransfers
+              transfers={transferEvents.transfers}
+              incomingOffers={transferEvents.offers}
+              onAccept={transferEvents.accept}
+              onReject={transferEvents.reject}
+            />
+          </>
+        )}
+        {activeView === "devices" && (
+          <>
+            <TrustedDevices />
+            <NearbyDevices
+              devices={devices}
+              selectedDeviceId={selectedDeviceId}
+              onSelectDevice={handleSelectDevice}
+            />
+            <ReceiveSettingsPanel />
+          </>
+        )}
       </div>
       {pairingDialog && (
         <PairingModal

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +112,31 @@ pub fn revoke_trusted_device(database_path: &Path, device_id: &str) -> Result<()
     Ok(())
 }
 
+pub fn get_setting(database_path: &Path, key: &str) -> Result<Option<String>, StorageError> {
+    let connection = Connection::open(database_path)?;
+    let value = connection
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(value)
+}
+
+pub fn set_setting(database_path: &Path, key: &str, value: &str) -> Result<(), StorageError> {
+    let connection = Connection::open(database_path)?;
+    connection.execute(
+        "
+        INSERT INTO settings (key, value, updated_at)
+        VALUES (?1, ?2, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = CURRENT_TIMESTAMP
+        ",
+        (key, value),
+    )?;
+    Ok(())
+}
+
 pub fn check_database(database_path: &Path) -> Result<(), StorageError> {
     let connection = Connection::open(database_path)?;
     let integrity: String = connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
@@ -138,8 +163,8 @@ pub fn check_database(database_path: &Path) -> Result<(), StorageError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        StorageError, add_trusted_device, check_database, initialize_database,
-        list_trusted_devices, revoke_trusted_device,
+        StorageError, add_trusted_device, check_database, get_setting, initialize_database,
+        list_trusted_devices, revoke_trusted_device, set_setting,
     };
 
     #[test]
@@ -180,6 +205,31 @@ mod tests {
             revoke_trusted_device(&database_path, "device-a"),
             Err(StorageError::TrustedDeviceNotFound(_))
         ));
+
+        std::fs::remove_file(database_path).expect("temporary database should be removed");
+    }
+
+    #[test]
+    fn settings_can_be_saved_and_updated() {
+        let database_path = std::env::temp_dir().join(format!(
+            "dropzone-settings-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        initialize_database(&database_path).expect("database should initialize");
+
+        assert_eq!(
+            get_setting(&database_path, "destination").expect("setting should be read"),
+            None
+        );
+        set_setting(&database_path, "destination", "/tmp/dropzone")
+            .expect("setting should be saved");
+        set_setting(&database_path, "destination", "/tmp/dropzone-new")
+            .expect("setting should be updated");
+
+        assert_eq!(
+            get_setting(&database_path, "destination").expect("setting should be read"),
+            Some("/tmp/dropzone-new".to_string())
+        );
 
         std::fs::remove_file(database_path).expect("temporary database should be removed");
     }

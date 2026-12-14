@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { History } from "lucide-react";
 import type {
   IncomingTransferOffer,
@@ -47,7 +48,24 @@ function RecentTransfers({
   onAccept,
   onReject,
 }: RecentTransfersProps) {
+  const [offerError, setOfferError] = useState<string | null>(null);
+  const [resolvingOfferId, setResolvingOfferId] = useState<string | null>(null);
   const count = transfers.length + incomingOffers.length;
+
+  async function resolveOffer(
+    transferId: string,
+    decision: "accept" | "reject",
+  ) {
+    setResolvingOfferId(transferId);
+    setOfferError(null);
+    try {
+      await (decision === "accept" ? onAccept(transferId) : onReject(transferId));
+    } catch (error: unknown) {
+      setOfferError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setResolvingOfferId(null);
+    }
+  }
 
   return (
     <section
@@ -76,26 +94,25 @@ function RecentTransfers({
                 <button
                   className="transfer-action transfer-action-accept"
                   type="button"
-                  onClick={() =>
-                    void onAccept(offer.transferId).catch((error: unknown) =>
-                      console.error("Could not accept incoming transfer", error),
-                    )
-                  }
+                  disabled={resolvingOfferId !== null}
+                  onClick={() => void resolveOffer(offer.transferId, "accept")}
                 >
                   Accepter
                 </button>
                 <button
                   className="transfer-action"
                   type="button"
-                  onClick={() =>
-                    void onReject(offer.transferId).catch((error: unknown) =>
-                      console.error("Could not reject incoming transfer", error),
-                    )
-                  }
+                  disabled={resolvingOfferId !== null}
+                  onClick={() => void resolveOffer(offer.transferId, "reject")}
                 >
                   Refuser
                 </button>
               </div>
+              {offerError && resolvingOfferId === null && (
+                <p className="incoming-transfer-error" role="alert">
+                  {offerError}
+                </p>
+              )}
             </article>
           ))}
         </div>

@@ -39,6 +39,7 @@ pub struct DeviceIdentity {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceIdentityView {
     pub device_id: String,
+    pub device_name: String,
     pub public_key: String,
     pub fingerprint: String,
 }
@@ -118,6 +119,7 @@ impl DeviceIdentity {
     pub fn view(&self) -> DeviceIdentityView {
         DeviceIdentityView {
             device_id: self.device_id.clone(),
+            device_name: local_device_name(),
             public_key: self.public_key.clone(),
             fingerprint: self.fingerprint.clone(),
         }
