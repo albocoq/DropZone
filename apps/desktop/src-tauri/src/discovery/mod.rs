@@ -7,7 +7,6 @@ use std::{
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
-use uuid::Uuid;
 
 const SERVICE_TYPE: &str = "_dropzone._tcp.local.";
 const DEVICES_UPDATED_EVENT: &str = "discovery://devices-updated";
@@ -47,13 +46,17 @@ pub fn get_discovered_devices(
     state.snapshot()
 }
 
-pub fn start(app: AppHandle, state: DiscoveryState) -> Result<(), Box<dyn std::error::Error>> {
+pub fn start(
+    app: AppHandle,
+    state: DiscoveryState,
+    device_id: String,
+) -> Result<(), Box<dyn std::error::Error>> {
     let daemon = ServiceDaemon::new()?;
-    let device_id = Uuid::new_v4().to_string();
-    let display_name = local_display_name();
+    let display_name = crate::security::local_device_name();
     let os = local_os();
-    let host_name = format!("dropzone-{}.local.", device_id.replace('-', ""));
-    let instance_name = format!("DROPZONE-{device_id}");
+    let short_device_id: String = device_id.chars().take(12).collect();
+    let host_name = format!("dropzone-{short_device_id}.local.");
+    let instance_name = format!("DROPZONE-{short_device_id}");
     let properties = [
         ("id", device_id.as_str()),
         ("displayName", display_name.as_str()),
@@ -160,14 +163,6 @@ fn emit_devices_updated(app: &AppHandle, state: &DiscoveryState) {
         }
         Err(error) => tracing::error!(%error, "Failed to read discovered device list"),
     }
-}
-
-fn local_display_name() -> String {
-    ["COMPUTERNAME", "HOSTNAME", "USER"]
-        .iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .find(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "DROPZONE".to_string())
 }
 
 fn local_os() -> &'static str {

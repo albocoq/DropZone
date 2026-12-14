@@ -20,8 +20,13 @@ pub fn run() {
 
             let database_path = app.path().app_data_dir()?.join("dropzone.sqlite3");
             storage::initialize_database(&database_path)?;
+            let identity = std::sync::Arc::new(
+                security::load_or_create_identity().map_err(std::io::Error::other)?,
+            );
 
-            if !app.manage(commands::AppState::new(database_path)) {
+            let application_state = commands::AppState::new(database_path, identity.clone());
+            let pairing_sessions = application_state.pairing_sessions();
+            if !app.manage(application_state) {
                 return Err(std::io::Error::other("failed to register application state").into());
             }
 
@@ -29,13 +34,29 @@ pub fn run() {
             if !app.manage(discovery_state.clone()) {
                 return Err(std::io::Error::other("failed to register discovery state").into());
             }
-            discovery::start(app.handle().clone(), discovery_state)?;
+            networking::start_pairing_listener(
+                app.handle().clone(),
+                identity.clone(),
+                security::local_device_name(),
+                pairing_sessions,
+            )?;
+            discovery::start(
+                app.handle().clone(),
+                discovery_state,
+                identity.device_id.clone(),
+            )?;
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             greet,
             commands::check_app_ready,
+            commands::get_local_identity,
+            commands::start_pairing,
+            commands::list_pending_pairings,
+            commands::confirm_pairing,
+            commands::list_trusted_devices,
+            commands::revoke_trusted_device,
             discovery::get_discovered_devices
         ])
         .run(tauri::generate_context!())

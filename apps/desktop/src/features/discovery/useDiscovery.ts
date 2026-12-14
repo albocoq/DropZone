@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { DiscoveredDevice, LocalDevice } from "../../types/device";
 import { useDeviceStore } from "../../stores/deviceStore";
+import { listTrustedDevices } from "../../services/pairing";
 
 const DEVICES_UPDATED_EVENT = "discovery://devices-updated";
 
@@ -16,6 +17,9 @@ function toLocalDevices(devices: DiscoveredDevice[]): LocalDevice[] {
 
 export function useDiscovery() {
   const setDevices = useDeviceStore((state) => state.setDevices);
+  const setTrustedDeviceIds = useDeviceStore(
+    (state) => state.setTrustedDeviceIds,
+  );
 
   useEffect(() => {
     let disposed = false;
@@ -33,13 +37,18 @@ export function useDiscovery() {
         }
 
         unlisten = stopListening;
-        return invoke<DiscoveredDevice[]>("get_discovered_devices").then(
-          (devices) => {
-            if (!disposed && !receivedUpdate) {
-              setDevices(toLocalDevices(devices));
-            }
-          },
-        );
+        return Promise.all([
+          invoke<DiscoveredDevice[]>("get_discovered_devices"),
+          listTrustedDevices(),
+        ]).then(([devices, trustedDevices]) => {
+          if (disposed) {
+            return;
+          }
+          setTrustedDeviceIds(trustedDevices.map((device) => device.deviceId));
+          if (!receivedUpdate) {
+            setDevices(toLocalDevices(devices));
+          }
+        });
       })
       .catch((error: unknown) => {
         console.error("Failed to initialize device discovery", error);
@@ -49,5 +58,5 @@ export function useDiscovery() {
       disposed = true;
       unlisten?.();
     };
-  }, [setDevices]);
+  }, [setDevices, setTrustedDeviceIds]);
 }

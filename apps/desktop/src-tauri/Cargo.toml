@@ -31,6 +31,12 @@ uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
 mdns-sd = "0.23.0"
+ed25519-dalek = { version = "2.2", features = ["rand_core"] }
+hkdf = "0.12"
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "crypto-rust", "linux-native-sync-persistent", "windows-native"] }
+rand = "0.8"
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+zeroize = "1.8"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -75,15 +75,18 @@ function NearbyDevices({
                   </span>
                 </span>
                 {device.trusted ? (
-                  <ShieldCheck
-                    className="trust-icon trust-icon-verified"
-                    aria-label="Appareil vérifié"
-                    size={15}
-                  />
+                  <span className="trust-badge">
+                    <ShieldCheck
+                      className="trust-icon trust-icon-verified"
+                      aria-hidden="true"
+                      size={15}
+                    />
+                    Approuvé
+                  </span>
                 ) : (
                   <Shield
                     className="trust-icon"
-                    aria-label="Appareil non vérifié"
+                    aria-label="Appareil non approuvé"
                     size={15}
                   />
                 )}
