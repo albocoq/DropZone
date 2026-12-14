@@ -9,10 +9,12 @@ import {
 import { getLocalIdentity, type LocalIdentity } from "../../services/identity";
 import {
   getReceiveSettings,
+  setAutoAcceptTrusted,
   setReceiveDirectory,
   setReceivingEnabled,
   type ReceiveSettings,
 } from "../../services/receiveSettings";
+import { showToast } from "../../stores/toastStore";
 
 function ReceiveSettingsPanel() {
   const [settings, setSettings] = useState<ReceiveSettings | null>(null);
@@ -56,7 +58,13 @@ function ReceiveSettingsPanel() {
       }
 
       setBusy(true);
-      setSettings(await setReceiveDirectory(selection));
+      const updatedSettings = await setReceiveDirectory(selection);
+      setSettings(updatedSettings);
+      showToast({
+        kind: "success",
+        title: "Réglage enregistré",
+        description: "Dossier de réception mis à jour.",
+      });
     } catch (changeError: unknown) {
       setError(changeError instanceof Error ? changeError.message : String(changeError));
     } finally {
@@ -71,7 +79,40 @@ function ReceiveSettingsPanel() {
     setBusy(true);
     setError(null);
     try {
-      setSettings(await setReceivingEnabled(!settings.receivingEnabled));
+      const updatedSettings = await setReceivingEnabled(!settings.receivingEnabled);
+      setSettings(updatedSettings);
+      showToast({
+        kind: "success",
+        title: "Réglage enregistré",
+        description: updatedSettings.receivingEnabled
+          ? "Mode réception activé."
+          : "Mode réception mis en pause.",
+      });
+    } catch (changeError: unknown) {
+      setError(changeError instanceof Error ? changeError.message : String(changeError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleAutoAcceptTrusted() {
+    if (!settings) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const updatedSettings = await setAutoAcceptTrusted(
+        !settings.autoAcceptTrusted,
+      );
+      setSettings(updatedSettings);
+      showToast({
+        kind: "success",
+        title: "Réglage enregistré",
+        description: updatedSettings.autoAcceptTrusted
+          ? "Acceptation automatique activée pour les appareils approuvés."
+          : "Acceptation automatique désactivée.",
+      });
     } catch (changeError: unknown) {
       setError(changeError instanceof Error ? changeError.message : String(changeError));
     } finally {
@@ -168,19 +209,25 @@ function ReceiveSettingsPanel() {
             <div className="setting-copy">
               <strong>Accepter automatiquement des appareils approuvés</strong>
               <span>
-                Les offres entrantes demandent encore une confirmation manuelle.
+                Seuls les appareils approuvés dont l’identité est vérifiée sont
+                acceptés sans confirmation.
               </span>
             </div>
             <button
-              className="settings-toggle settings-toggle-unavailable"
+              className={`settings-toggle${settings.autoAcceptTrusted ? " settings-toggle-on" : ""}`}
               type="button"
               role="switch"
-              aria-checked={false}
+              aria-checked={settings.autoAcceptTrusted}
               aria-label="Accepter automatiquement des appareils approuvés"
-              disabled
+              disabled={busy}
+              onClick={() => void toggleAutoAcceptTrusted()}
             >
-              <ToggleLeft aria-hidden="true" size={22} />
-              À connecter
+              {settings.autoAcceptTrusted ? (
+                <ToggleRight aria-hidden="true" size={22} />
+              ) : (
+                <ToggleLeft aria-hidden="true" size={22} />
+              )}
+              {settings.autoAcceptTrusted ? "Activé" : "Désactivé"}
             </button>
           </div>
 

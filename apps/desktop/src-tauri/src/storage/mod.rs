@@ -27,6 +27,12 @@ pub struct TrustedDevice {
     pub last_seen_at: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct TrustedDeviceIdentity {
+    pub device_name: String,
+    pub public_key: String,
+}
+
 pub fn initialize_database(database_path: &Path) -> Result<(), StorageError> {
     if let Some(parent) = database_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -100,6 +106,41 @@ pub fn list_trusted_devices(database_path: &Path) -> Result<Vec<TrustedDevice>, 
     Ok(devices)
 }
 
+pub fn get_trusted_device_public_key(
+    database_path: &Path,
+    device_id: &str,
+) -> Result<Option<String>, StorageError> {
+    let connection = Connection::open(database_path)?;
+    let public_key = connection
+        .query_row(
+            "SELECT public_key FROM trusted_devices WHERE device_id = ?1",
+            [device_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(public_key)
+}
+
+pub fn get_trusted_device_identity(
+    database_path: &Path,
+    device_id: &str,
+) -> Result<Option<TrustedDeviceIdentity>, StorageError> {
+    let connection = Connection::open(database_path)?;
+    let identity = connection
+        .query_row(
+            "SELECT device_name, public_key FROM trusted_devices WHERE device_id = ?1",
+            [device_id],
+            |row| {
+                Ok(TrustedDeviceIdentity {
+                    device_name: row.get(0)?,
+                    public_key: row.get(1)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(identity)
+}
+
 pub fn revoke_trusted_device(database_path: &Path, device_id: &str) -> Result<(), StorageError> {
     let connection = Connection::open(database_path)?;
     let deleted = connection.execute(
@@ -163,8 +204,9 @@ pub fn check_database(database_path: &Path) -> Result<(), StorageError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        StorageError, add_trusted_device, check_database, get_setting, initialize_database,
-        list_trusted_devices, revoke_trusted_device, set_setting,
+        StorageError, add_trusted_device, check_database, get_setting, get_trusted_device_identity,
+        get_trusted_device_public_key, initialize_database, list_trusted_devices,
+        revoke_trusted_device, set_setting,
     };
 
     #[test]
@@ -194,8 +236,25 @@ mod tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].device_name, "Work laptop");
         assert_eq!(devices[0].public_key, "public-key-a");
+        assert_eq!(
+            get_trusted_device_public_key(&database_path, "device-a")
+                .expect("trusted public key should be loaded"),
+            Some("public-key-a".to_string())
+        );
+        assert_eq!(
+            get_trusted_device_identity(&database_path, "device-a")
+                .expect("trusted identity should be loaded")
+                .expect("trusted device should exist")
+                .device_name,
+            "Work laptop"
+        );
 
         revoke_trusted_device(&database_path, "device-a").expect("device should be revoked");
+        assert_eq!(
+            get_trusted_device_public_key(&database_path, "device-a")
+                .expect("revoked public key lookup should succeed"),
+            None
+        );
         assert!(
             list_trusted_devices(&database_path)
                 .expect("trusted devices should be listed")

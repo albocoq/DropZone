@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { FileUp, Laptop, Monitor, Smartphone } from "lucide-react";
+import { FileUp, Laptop, Monitor, Smartphone, X } from "lucide-react";
 import type { LocalDevice } from "../../types/device";
+import transferFileIcon from "../../assets/transfer-file.svg";
 
 interface TransferDropzoneProps {
   targetDevice: LocalDevice | null;
-  onSendFiles: (paths: string[]) => Promise<void>;
+  queuedFiles: Array<{ id: string; name: string }>;
+  isSendingQueuedFiles: boolean;
+  onQueueFiles: (paths: string[]) => void;
+  onRemoveQueuedFile: (id: string) => void;
+  onSendQueuedFiles: () => void;
 }
 
 function TargetDeviceIcon({ os }: { os: LocalDevice["os"] }) {
@@ -19,11 +24,15 @@ function TargetDeviceIcon({ os }: { os: LocalDevice["os"] }) {
   return <Laptop aria-hidden="true" size={24} />;
 }
 
-function TransferDropzone({ targetDevice, onSendFiles }: TransferDropzoneProps) {
+function TransferDropzone({
+  targetDevice,
+  queuedFiles,
+  isSendingQueuedFiles,
+  onQueueFiles,
+  onRemoveQueuedFile,
+  onSendQueuedFiles,
+}: TransferDropzoneProps) {
   const [isDragging, setIsDragging] = useState(false);
-  const [isSending, setIsSending] = useState(false);
-  const [selectedFileCount, setSelectedFileCount] = useState(0);
-  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const canSend = Boolean(targetDevice?.trusted && targetDevice.tlsFingerprint);
 
@@ -43,9 +52,9 @@ function TransferDropzone({ targetDevice, onSendFiles }: TransferDropzoneProps) 
             break;
           case "drop":
             setIsDragging(false);
-            setSelectedFileCount(event.payload.paths.length);
             if (event.payload.paths.length > 0) {
-              void sendPaths(event.payload.paths);
+              setError(null);
+              onQueueFiles(event.payload.paths);
             }
             break;
         }
@@ -65,24 +74,14 @@ function TransferDropzone({ targetDevice, onSendFiles }: TransferDropzoneProps) 
       disposed = true;
       unlisten?.();
     };
-  }, [canSend, isSending, onSendFiles]);
+  }, [onQueueFiles]);
 
-  async function sendPaths(paths: string[]) {
-    if (!canSend || paths.length === 0 || isSending) {
+  function queuePaths(paths: string[]) {
+    if (paths.length === 0) {
       return;
     }
     setError(null);
-    setNotice(null);
-    setSelectedFileCount(paths.length);
-    setIsSending(true);
-    try {
-      await onSendFiles(paths);
-      setNotice(`Envoi de ${paths.length} fichier${paths.length === 1 ? "" : "s"} lancé.`);
-    } catch (sendError: unknown) {
-      setError(sendError instanceof Error ? sendError.message : String(sendError));
-    } finally {
-      setIsSending(false);
-    }
+    onQueueFiles(paths);
   }
 
   async function chooseFiles() {
@@ -95,7 +94,7 @@ function TransferDropzone({ targetDevice, onSendFiles }: TransferDropzoneProps) 
       if (selection === null) {
         return;
       }
-      await sendPaths(Array.isArray(selection) ? selection : [selection]);
+      queuePaths(Array.isArray(selection) ? selection : [selection]);
     } catch (dialogError: unknown) {
       setError(dialogError instanceof Error ? dialogError.message : String(dialogError));
     }
@@ -106,6 +105,7 @@ function TransferDropzone({ targetDevice, onSendFiles }: TransferDropzoneProps) 
       className={`transfer-dropzone glass-panel${isDragging ? " dropzone-dragging" : ""}`}
       id="transfer-dropzone"
       aria-label="Zone d’envoi de fichiers"
+      aria-busy={isSendingQueuedFiles}
     >
       <div className="dropzone-glow" aria-hidden="true" />
       <div className="dropzone-content">
@@ -120,37 +120,75 @@ function TransferDropzone({ targetDevice, onSendFiles }: TransferDropzoneProps) 
             </div>
             <span className="eyebrow">Appareil cible</span>
             <strong>
-              {targetDevice?.displayName ?? "Choisis un appareil"}
+              {targetDevice?.displayName ?? "Aucune cible sélectionnée"}
             </strong>
             <span className="target-meta">
               {targetDevice
                 ? `${targetDevice.ip} · ${targetDevice.port}`
-                : "Les appareils détectés apparaîtront ci-dessous"}
+                : "Ajoute des fichiers, puis choisis un appareil approuvé"}
             </span>
           </div>
         </div>
 
         <p className="dropzone-prompt">
-          Dépose des fichiers ici ou choisis-les sur ton ordinateur
+          Dépose des fichiers ici ou ajoute-les à la file d’attente
         </p>
         <button
           className="choose-files-button"
           type="button"
-          disabled={!canSend || isSending}
+          disabled={isSendingQueuedFiles}
           onClick={() => void chooseFiles()}
         >
           <FileUp aria-hidden="true" size={15} />
-          {isSending ? "Préparation de l’envoi…" : "Choisir des fichiers"}
+          Choisir des fichiers
         </button>
-        {!canSend && (
-          <p className="file-selection-note">
-            Sélectionne d’abord un appareil approuvé pour envoyer des fichiers.
-          </p>
+        {queuedFiles.length > 0 && (
+          <div className="pending-file-queue">
+            <div className="pending-file-queue-heading">
+              <strong>En attente</strong>
+              <span>{queuedFiles.length}</span>
+            </div>
+            <ul className="transfer-queue" aria-label="Fichiers en attente">
+              {queuedFiles.map((file) => (
+                <li className="transfer-queue-item" key={file.id}>
+                  <span className="transfer-queue-file">
+                    <img src={transferFileIcon} alt="" />
+                    <span>
+                      <strong title={file.name}>{file.name}</strong>
+                      <small>À préparer</small>
+                    </span>
+                  </span>
+                  <button
+                    className="queue-remove-button"
+                    type="button"
+                    disabled={isSendingQueuedFiles}
+                    aria-label={`Retirer ${file.name} de la file`}
+                    onClick={() => onRemoveQueuedFile(file.id)}
+                  >
+                    <X aria-hidden="true" size={14} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
-        {selectedFileCount > 0 && notice && (
-          <p className="file-selection-note" role="status">
-            {notice}
-          </p>
+        {queuedFiles.length > 0 && (
+          <div className="queued-send-actions">
+            <p className="file-selection-note">
+              {canSend
+                ? `Les fichiers seront envoyés à ${targetDevice?.displayName}.`
+                : "Sélectionne un appareil approuvé ci-dessous pour lancer l’envoi."}
+            </p>
+            <button
+              className="choose-files-button queued-send-button"
+              type="button"
+              disabled={!canSend || isSendingQueuedFiles}
+              onClick={onSendQueuedFiles}
+            >
+              <FileUp aria-hidden="true" size={15} />
+              {isSendingQueuedFiles ? "Préparation de l’envoi…" : "Envoyer"}
+            </button>
+          </div>
         )}
         {error && (
           <p className="file-selection-note transfer-error" role="alert">

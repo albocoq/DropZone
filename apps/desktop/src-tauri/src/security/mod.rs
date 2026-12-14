@@ -35,6 +35,14 @@ pub struct DeviceIdentity {
     pub fingerprint: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferIdentityProof {
+    pub device_id: String,
+    pub public_key: String,
+    pub signature: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceIdentityView {
@@ -124,6 +132,57 @@ impl DeviceIdentity {
             fingerprint: self.fingerprint.clone(),
         }
     }
+
+    pub fn sign_transfer_manifest(
+        &self,
+        transfer_id: &str,
+        filename: &str,
+        size: u64,
+        sha256: &str,
+    ) -> Result<TransferIdentityProof, SecurityError> {
+        let signature = self.signing_key.sign(&transfer_manifest_signing_bytes(
+            &self.device_id,
+            transfer_id,
+            filename,
+            size,
+            sha256,
+        ));
+        Ok(TransferIdentityProof {
+            device_id: self.device_id.clone(),
+            public_key: self.public_key.clone(),
+            signature: encode_hex(&signature.to_bytes()),
+        })
+    }
+}
+
+pub fn verify_transfer_manifest_signature(
+    proof: &TransferIdentityProof,
+    trusted_public_key: &str,
+    transfer_id: &str,
+    filename: &str,
+    size: u64,
+    sha256: &str,
+) -> Result<(), SecurityError> {
+    if proof.public_key != trusted_public_key {
+        return Err(SecurityError::InvalidMessage);
+    }
+    let public_key = decode_array::<32>(&proof.public_key)?;
+    if hex_digest(&public_key) != proof.device_id {
+        return Err(SecurityError::InvalidMessage);
+    }
+    let signature = Signature::from_bytes(&decode_array::<64>(&proof.signature)?);
+    VerifyingKey::from_bytes(&public_key)
+        .map_err(|_| SecurityError::InvalidMessage)?
+        .verify(
+            &transfer_manifest_signing_bytes(&proof.device_id, transfer_id, filename, size, sha256),
+            &signature,
+        )
+        .map_err(|_| SecurityError::InvalidMessage)
+}
+
+#[cfg(test)]
+pub(crate) fn test_identity() -> DeviceIdentity {
+    DeviceIdentity::from_signing_key(SigningKey::generate(&mut OsRng))
 }
 
 pub fn load_or_create_identity(profile: Option<&str>) -> Result<DeviceIdentity, SecurityError> {
@@ -463,6 +522,23 @@ fn response_signing_bytes(
     ]))
 }
 
+fn transfer_manifest_signing_bytes(
+    device_id: &str,
+    transfer_id: &str,
+    filename: &str,
+    size: u64,
+    sha256: &str,
+) -> Vec<u8> {
+    encoded_fields(&[
+        b"DROPZONE-TRANSFER-MANIFEST-V1",
+        device_id.as_bytes(),
+        transfer_id.as_bytes(),
+        filename.as_bytes(),
+        &size.to_be_bytes(),
+        sha256.as_bytes(),
+    ])
+}
+
 fn derive_verification_code(
     shared_secret: &[u8; 32],
     request: &PairingRequest,
@@ -591,6 +667,48 @@ fn unix_timestamp() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_manifest_signature_binds_trusted_identity_and_file_metadata() {
+        let identity = test_identity();
+        let proof = identity
+            .sign_transfer_manifest("transfer-1", "report.txt", 42, &"a".repeat(64))
+            .expect("transfer manifest should be signed");
+
+        assert!(
+            verify_transfer_manifest_signature(
+                &proof,
+                &identity.public_key,
+                "transfer-1",
+                "report.txt",
+                42,
+                &"a".repeat(64),
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_transfer_manifest_signature(
+                &proof,
+                &identity.public_key,
+                "transfer-1",
+                "other.txt",
+                42,
+                &"a".repeat(64),
+            )
+            .is_err()
+        );
+        assert!(
+            verify_transfer_manifest_signature(
+                &proof,
+                "0".repeat(64).as_str(),
+                "transfer-1",
+                "report.txt",
+                42,
+                &"a".repeat(64),
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn signed_handshake_derives_matching_six_digit_codes() {

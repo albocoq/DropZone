@@ -71,6 +71,7 @@ pub struct ReadinessStatus {
 pub struct ReceiveSettingsView {
     destination_dir: String,
     receiving_enabled: bool,
+    auto_accept_trusted: bool,
 }
 
 impl From<&networking::ReceiveSettings> for ReceiveSettingsView {
@@ -78,6 +79,7 @@ impl From<&networking::ReceiveSettings> for ReceiveSettingsView {
         Self {
             destination_dir: settings.destination_dir.to_string_lossy().into_owned(),
             receiving_enabled: settings.receiving_enabled,
+            auto_accept_trusted: settings.auto_accept_trusted,
         }
     }
 }
@@ -219,6 +221,26 @@ pub fn set_receiving_enabled(
 }
 
 #[tauri::command]
+pub fn set_auto_accept_trusted(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<ReceiveSettingsView, String> {
+    let mut settings = state
+        .receive_settings
+        .write()
+        .map_err(|_| "receive settings lock is poisoned".to_string())?;
+    storage::set_setting(
+        state.database_path(),
+        "auto_accept_trusted",
+        if enabled { "true" } else { "false" },
+    )
+    .map_err(|error| error.to_string())?;
+
+    settings.auto_accept_trusted = enabled;
+    Ok(ReceiveSettingsView::from(&*settings))
+}
+
+#[tauri::command]
 pub async fn start_file_transfers(
     device_id: String,
     paths: Vec<String>,
@@ -248,7 +270,15 @@ pub async fn start_file_transfers(
         .ok_or_else(|| "target device does not advertise a TLS fingerprint".to_string())?;
     let paths = paths.into_iter().map(PathBuf::from).collect();
 
-    networking::start_file_transfers(app, target.ip, target.port, tls_fingerprint, paths).await
+    networking::start_file_transfers(
+        app,
+        state.identity(),
+        target.ip,
+        target.port,
+        tls_fingerprint,
+        paths,
+    )
+    .await
 }
 
 #[tauri::command]

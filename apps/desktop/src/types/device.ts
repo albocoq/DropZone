@@ -60,4 +60,6 @@ export interface IncomingTransferOffer {
   filename: string;
   totalBytes: number;
   senderIp: string;
+  senderDeviceName: string | null;
+  senderTrusted: boolean;
 }

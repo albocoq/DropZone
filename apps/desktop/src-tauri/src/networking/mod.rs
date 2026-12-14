@@ -56,7 +56,17 @@ pub struct TransferProgress {
 pub struct ReceiveSettings {
     pub destination_dir: PathBuf,
     pub receiving_enabled: bool,
+    pub auto_accept_trusted: bool,
 }
+
+#[derive(Clone, Debug)]
+pub struct TrustedTransferSender {
+    pub device_name: String,
+    pub public_key: String,
+}
+
+pub type TrustedPublicKeyLookup =
+    Arc<dyn Fn(&str) -> Result<Option<TrustedTransferSender>, String> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct IncomingTransfers {
@@ -243,6 +253,7 @@ pub async fn start_pairing(
 
 pub async fn start_file_transfers(
     app: AppHandle,
+    identity: Arc<DeviceIdentity>,
     host: String,
     port: u16,
     tls_fingerprint: String,
@@ -301,6 +312,7 @@ pub async fn start_file_transfers(
         for (path, transfer_id, file_name, total_bytes) in transfers {
             run_outgoing_transfer(
                 &transfer_app,
+                &identity,
                 &host,
                 port,
                 &tls_fingerprint,
@@ -318,6 +330,7 @@ pub async fn start_file_transfers(
 
 async fn run_outgoing_transfer(
     app: &AppHandle,
+    identity: &DeviceIdentity,
     host: &str,
     port: u16,
     tls_fingerprint: &str,
@@ -363,6 +376,7 @@ async fn run_outgoing_transfer(
             &mut tls_stream,
             source,
             transfer_id,
+            identity,
             move |transferred, total| {
                 report_shared(
                     &progress_reporter,
@@ -523,6 +537,7 @@ pub fn start_pairing_listener(
     transfer_tls_acceptor: TlsAcceptor,
     receive_settings: Arc<RwLock<ReceiveSettings>>,
     incoming_transfers: IncomingTransfers,
+    trusted_public_key_lookup: TrustedPublicKeyLookup,
 ) -> Result<(), std::io::Error> {
     let address = SocketAddr::from(([0, 0, 0, 0], pairing_port));
     let listener = tauri::async_runtime::block_on(TcpListener::bind(address))?;
@@ -538,6 +553,7 @@ pub fn start_pairing_listener(
                     let transfer_tls_acceptor = transfer_tls_acceptor.clone();
                     let receive_settings = receive_settings.clone();
                     let incoming_transfers = incoming_transfers.clone();
+                    let trusted_public_key_lookup = trusted_public_key_lookup.clone();
                     tauri::async_runtime::spawn(async move {
                         let result = receive_connection(
                             stream,
@@ -548,6 +564,7 @@ pub fn start_pairing_listener(
                             transfer_tls_acceptor,
                             receive_settings,
                             incoming_transfers,
+                            trusted_public_key_lookup,
                             peer_address,
                         )
                         .await;
@@ -576,6 +593,7 @@ async fn receive_connection(
     transfer_tls_acceptor: TlsAcceptor,
     receive_settings: Arc<RwLock<ReceiveSettings>>,
     incoming_transfers: IncomingTransfers,
+    trusted_public_key_lookup: TrustedPublicKeyLookup,
     peer_address: SocketAddr,
 ) -> Result<(), String> {
     let mut first_byte = [0; 1];
@@ -594,19 +612,47 @@ async fn receive_connection(
         let offer_app = app.clone();
         let offer_transfers = incoming_transfers.clone();
         let offer_settings = receive_settings.clone();
+        let offer_trusted_public_key_lookup = trusted_public_key_lookup.clone();
         let on_offer = move |offer: crate::transfer::TransferOffer| {
             let progress = offer_progress.clone();
             let app = offer_app.clone();
             let transfers = offer_transfers.clone();
             let settings = offer_settings.clone();
+            let trusted_public_key_lookup = offer_trusted_public_key_lookup.clone();
             async move {
-                let receiving_enabled = settings
-                    .read()
-                    .map_err(|_| "receive settings lock is poisoned".to_string())?
-                    .receiving_enabled;
+                let mut offer = offer;
+                let (receiving_enabled, auto_accept_trusted) = {
+                    let settings = settings
+                        .read()
+                        .map_err(|_| "receive settings lock is poisoned".to_string())?;
+                    (settings.receiving_enabled, settings.auto_accept_trusted)
+                };
                 if !receiving_enabled {
                     return Ok(false);
                 }
+
+                let trusted = if let Some(sender) = &offer.sender {
+                    if let Some(trusted_sender) = trusted_public_key_lookup(&sender.device_id)? {
+                        security::verify_transfer_manifest_signature(
+                            sender,
+                            &trusted_sender.public_key,
+                            &offer.transfer_id,
+                            &offer.filename,
+                            offer.total_bytes,
+                            &offer.sha256,
+                        )
+                        .map_err(|error| {
+                            format!("incoming transfer identity verification failed: {error}")
+                        })?;
+                        offer.sender_device_name = Some(trusted_sender.device_name);
+                        offer.sender_trusted = true;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
 
                 let mut reporter = TransferProgressReporter::new(
                     app.clone(),
@@ -614,6 +660,15 @@ async fn receive_connection(
                     offer.filename.clone(),
                     "incoming".to_string(),
                 );
+                if trusted && auto_accept_trusted {
+                    reporter.report("transferring", 0, offer.total_bytes, true);
+                    *progress
+                        .lock()
+                        .map_err(|_| "transfer progress lock is poisoned".to_string())? =
+                        Some(reporter);
+                    return Ok(true);
+                }
+
                 let decision = transfers.register(offer.clone())?;
                 app.emit(INCOMING_TRANSFER_EVENT, &offer).map_err(|error| {
                     let _ = transfers.remove(&offer.transfer_id);
@@ -660,14 +715,15 @@ async fn receive_connection(
             }
             Err(error) => tracing::error!(%error, "Transfer progress lock is poisoned"),
         };
-        let received_files_dir = receive_settings
-            .read()
-            .map_err(|_| "receive settings lock is poisoned".to_string())?
-            .destination_dir
-            .clone();
+        let destination_settings = receive_settings.clone();
         let received = crate::transfer::receive_file(
             &mut tls_stream,
-            &received_files_dir,
+            move || {
+                destination_settings
+                    .read()
+                    .map(|settings| settings.destination_dir.clone())
+                    .map_err(|_| "receive settings lock is poisoned".to_string())
+            },
             peer_address.ip().to_string(),
             on_offer,
             on_progress,
@@ -742,6 +798,14 @@ mod tests {
             filename: "example.txt".to_string(),
             total_bytes: 10,
             sender_ip: "127.0.0.1".to_string(),
+            sender_device_name: Some("Trusted sender".to_string()),
+            sender_trusted: true,
+            sha256: "0".repeat(64),
+            sender: Some(
+                crate::security::test_identity()
+                    .sign_transfer_manifest("transfer-1", "example.txt", 10, &"0".repeat(64))
+                    .unwrap(),
+            ),
         };
         let receiver = sessions.register(offer.clone()).unwrap();
 
@@ -769,7 +833,7 @@ mod tests {
             let mut tls_stream = tls_acceptor.accept(socket).await.unwrap();
             crate::transfer::receive_file(
                 &mut tls_stream,
-                &received_dir,
+                || Ok(received_dir.clone()),
                 "127.0.0.1".to_string(),
                 |_| async { Ok(true) },
                 |_, _| {},
@@ -798,6 +862,7 @@ mod tests {
             &mut tls_stream,
             &source,
             &uuid::Uuid::new_v4().to_string(),
+            &crate::security::test_identity(),
             |_, _| {},
             || {},
         )

@@ -111,12 +111,41 @@ pub fn run() {
                     true
                 }
             };
+            let auto_accept_trusted =
+                match storage::get_setting(&database_path, "auto_accept_trusted")? {
+                    Some(value) => value.parse::<bool>().map_err(|error| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("configured trusted-device acceptance is invalid: {error}"),
+                        )
+                    })?,
+                    None => {
+                        storage::set_setting(&database_path, "auto_accept_trusted", "false")?;
+                        false
+                    }
+                };
+            let trusted_public_key_database_path = database_path.clone();
+            let trusted_public_key_lookup: networking::TrustedPublicKeyLookup =
+                std::sync::Arc::new(move |device_id| {
+                    storage::get_trusted_device_identity(
+                        &trusted_public_key_database_path,
+                        device_id,
+                    )
+                    .map(|identity| {
+                        identity.map(|identity| networking::TrustedTransferSender {
+                            device_name: identity.device_name,
+                            public_key: identity.public_key,
+                        })
+                    })
+                    .map_err(|error| error.to_string())
+                });
             let application_state = commands::AppState::new(
                 database_path,
                 identity.clone(),
                 networking::ReceiveSettings {
                     destination_dir,
                     receiving_enabled,
+                    auto_accept_trusted,
                 },
             );
             let pairing_sessions = application_state.pairing_sessions();
@@ -139,6 +168,7 @@ pub fn run() {
                 transfer_tls_acceptor,
                 receive_settings,
                 incoming_transfers,
+                trusted_public_key_lookup,
             )?;
             discovery::start(
                 app.handle().clone(),
@@ -162,6 +192,7 @@ pub fn run() {
             commands::get_receive_settings,
             commands::set_receive_directory,
             commands::set_receiving_enabled,
+            commands::set_auto_accept_trusted,
             commands::start_file_transfers,
             commands::list_pending_incoming_transfers,
             commands::accept_incoming_transfer,

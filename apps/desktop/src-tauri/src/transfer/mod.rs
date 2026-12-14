@@ -11,6 +11,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::security::{DeviceIdentity, TransferIdentityProof};
+
 const CHUNK_SIZE: usize = 64 * 1024;
 const CONTROL_FRAME_LIMIT: usize = 16 * 1024;
 
@@ -21,6 +23,8 @@ struct TransferManifest {
     filename: String,
     size: u64,
     sha256: String,
+    #[serde(default)]
+    sender: Option<TransferIdentityProof>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -30,6 +34,12 @@ pub struct TransferOffer {
     pub filename: String,
     pub total_bytes: u64,
     pub sender_ip: String,
+    pub sender_device_name: Option<String>,
+    pub sender_trusted: bool,
+    #[serde(skip_serializing)]
+    pub sha256: String,
+    #[serde(skip_serializing)]
+    pub sender: Option<TransferIdentityProof>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,6 +57,7 @@ pub async fn send_file<S, P, W>(
     stream: &mut S,
     source: &Path,
     transfer_id: &str,
+    identity: &DeviceIdentity,
     mut on_progress: P,
     on_waiting: W,
 ) -> Result<(), String>
@@ -71,11 +82,15 @@ where
 
     let size = metadata.len();
     let sha256 = hash_file(source).await?;
+    let sender = identity
+        .sign_transfer_manifest(transfer_id, &filename, size, &sha256)
+        .map_err(|error| format!("could not authenticate transfer sender: {error}"))?;
     let manifest = TransferManifest {
         transfer_id: transfer_id.to_string(),
         filename,
         size,
         sha256,
+        sender: Some(sender),
     };
     write_frame(stream, &manifest).await?;
     on_waiting();
@@ -113,15 +128,16 @@ where
     }
 }
 
-pub async fn receive_file<S, F, Fut, P>(
+pub async fn receive_file<S, D, F, Fut, P>(
     stream: &mut S,
-    destination: &Path,
+    destination: D,
     sender_ip: String,
     on_offer: F,
     on_progress: P,
 ) -> Result<PathBuf, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
+    D: FnOnce() -> Result<PathBuf, String>,
     F: FnOnce(TransferOffer) -> Fut,
     Fut: Future<Output = Result<bool, String>>,
     P: FnMut(u64, u64),
@@ -148,6 +164,10 @@ where
         filename: manifest.filename.clone(),
         total_bytes: manifest.size,
         sender_ip,
+        sender_device_name: None,
+        sender_trusted: false,
+        sha256: manifest.sha256.clone(),
+        sender: manifest.sender.clone(),
     };
     let accepted = match on_offer(offer).await {
         Ok(accepted) => accepted,
@@ -161,7 +181,14 @@ where
         return Err("transfer was rejected or expired".to_string());
     }
 
-    let received_path = receive_file_contents(stream, destination, manifest, on_progress).await;
+    let destination = match destination() {
+        Ok(destination) => destination,
+        Err(error) => {
+            let _ = write_ack(stream, false, Some(error.clone())).await;
+            return Err(error);
+        }
+    };
+    let received_path = receive_file_contents(stream, &destination, manifest, on_progress).await;
     match received_path {
         Ok(path) => {
             write_ack(stream, true, None).await?;
@@ -359,6 +386,16 @@ mod tests {
     use tokio::io::duplex;
 
     #[test]
+    fn transfer_manifest_without_sender_proof_remains_supported() {
+        let manifest: TransferManifest = serde_json::from_str(
+            r#"{"transferId":"legacy","filename":"file.txt","size":0,"sha256":""}"#,
+        )
+        .unwrap();
+
+        assert!(manifest.sender.is_none());
+    }
+
+    #[test]
     fn rejects_path_traversal_and_platform_separators() {
         for filename in [
             "../outside.txt",
@@ -387,6 +424,7 @@ mod tests {
                 &mut sender,
                 &source,
                 &Uuid::new_v4().to_string(),
+                &crate::security::test_identity(),
                 |_, _| {},
                 || {},
             )
@@ -394,7 +432,7 @@ mod tests {
         });
         let received_path = receive_file(
             &mut receiver,
-            &destination,
+            || Ok(destination.clone()),
             "127.0.0.1".to_string(),
             |_| async { Ok(true) },
             |_, _| {},
@@ -416,7 +454,7 @@ mod tests {
         let receive_task = tokio::spawn(async move {
             receive_file(
                 &mut receiver,
-                &receive_directory,
+                || Ok(receive_directory.clone()),
                 "127.0.0.1".to_string(),
                 |_| async { Ok(true) },
                 |_, _| {},
@@ -431,6 +469,16 @@ mod tests {
                 filename: "file.bin".to_string(),
                 size: 3,
                 sha256: "0".repeat(64),
+                sender: Some(
+                    crate::security::test_identity()
+                        .sign_transfer_manifest(
+                            &Uuid::new_v4().to_string(),
+                            "file.bin",
+                            3,
+                            &"0".repeat(64),
+                        )
+                        .unwrap(),
+                ),
             },
         )
         .await
@@ -459,7 +507,7 @@ mod tests {
         let receive_task = tokio::spawn(async move {
             receive_file(
                 &mut receiver,
-                &receive_directory,
+                || Ok(receive_directory.clone()),
                 "127.0.0.1".to_string(),
                 |_| async { Ok(false) },
                 |_, _| {},
@@ -470,6 +518,7 @@ mod tests {
             &mut sender,
             &source,
             &Uuid::new_v4().to_string(),
+            &crate::security::test_identity(),
             |_, _| {},
             || {},
         )

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Plus, ShieldCheck, ShieldOff } from "lucide-react";
 import { listTrustedDevices, revokeTrustedDevice } from "../../services/pairing";
 import { useDeviceStore } from "../../stores/deviceStore";
+import { showToast } from "../../stores/toastStore";
 import type { TrustedDevice } from "../../types/device";
 
 function TrustedDevices() {
@@ -46,6 +47,11 @@ function TrustedDevices() {
       if (selectedDeviceId === device.deviceId) {
         selectDevice(null);
       }
+      showToast({
+        kind: "success",
+        title: "Appareil révoqué",
+        description: device.deviceName,
+      });
     } catch (revokeError: unknown) {
       setError(
         revokeError instanceof Error ? revokeError.message : String(revokeError),
