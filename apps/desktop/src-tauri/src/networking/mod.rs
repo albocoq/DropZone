@@ -8,12 +8,9 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{
-    discovery::ADVERTISED_PORT,
-    security::{
-        self, DeviceIdentity, PairingRequest, PairingResponse, PairingSessions, PeerIdentity,
-        PendingPairingView,
-    },
+use crate::security::{
+    self, DeviceIdentity, PairingRequest, PairingResponse, PairingSessions, PeerIdentity,
+    PendingPairingView,
 };
 
 const PAIRING_MESSAGE_LIMIT: usize = 16 * 1024;
@@ -63,8 +60,9 @@ pub fn start_pairing_listener(
     identity: Arc<DeviceIdentity>,
     device_name: String,
     sessions: PairingSessions,
+    pairing_port: u16,
 ) -> Result<(), std::io::Error> {
-    let address = SocketAddr::from(([0, 0, 0, 0], ADVERTISED_PORT));
+    let address = SocketAddr::from(([0, 0, 0, 0], pairing_port));
     let listener = tauri::async_runtime::block_on(TcpListener::bind(address))?;
 
     tauri::async_runtime::spawn(async move {

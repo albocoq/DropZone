@@ -124,8 +124,11 @@ impl DeviceIdentity {
     }
 }
 
-pub fn load_or_create_identity() -> Result<DeviceIdentity, SecurityError> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+pub fn load_or_create_identity(profile: Option<&str>) -> Result<DeviceIdentity, SecurityError> {
+    let service = profile
+        .map(|profile| format!("{KEYRING_SERVICE}.{profile}"))
+        .unwrap_or_else(|| KEYRING_SERVICE.to_string());
+    let entry = keyring::Entry::new(&service, KEYRING_USER)
         .map_err(|error| SecurityError::KeyStore(error.to_string()))?;
 
     let mut secret = match entry.get_secret() {

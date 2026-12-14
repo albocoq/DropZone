@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, State};
 
 const SERVICE_TYPE: &str = "_dropzone._tcp.local.";
 const DEVICES_UPDATED_EVENT: &str = "discovery://devices-updated";
-pub const ADVERTISED_PORT: u16 = 53317;
+pub const DEFAULT_ADVERTISED_PORT: u16 = 53317;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +50,7 @@ pub fn start(
     app: AppHandle,
     state: DiscoveryState,
     device_id: String,
+    pairing_port: u16,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let daemon = ServiceDaemon::new()?;
     let display_name = crate::security::local_device_name();
@@ -67,7 +68,7 @@ pub fn start(
         &instance_name,
         &host_name,
         (),
-        ADVERTISED_PORT,
+        pairing_port,
         &properties[..],
     )?
     .enable_addr_auto();

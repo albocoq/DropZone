@@ -18,10 +18,48 @@ pub fn run() {
         .setup(|app| {
             use tauri::Manager;
 
-            let database_path = app.path().app_data_dir()?.join("dropzone.sqlite3");
+            let profile = match std::env::var("DROPZONE_PROFILE") {
+                Ok(profile)
+                    if !profile.is_empty()
+                        && profile
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)) =>
+                {
+                    Some(profile)
+                }
+                Ok(_) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "DROPZONE_PROFILE must contain only letters, digits, `_` or `-`",
+                    )
+                    .into());
+                }
+                Err(std::env::VarError::NotPresent) => None,
+                Err(error) => return Err(std::io::Error::other(error).into()),
+            };
+            let pairing_port = match std::env::var("DROPZONE_PAIRING_PORT") {
+                Ok(port) => port
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|port| *port > 0)
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "DROPZONE_PAIRING_PORT must be a non-zero TCP port",
+                        )
+                    })?,
+                Err(std::env::VarError::NotPresent) => discovery::DEFAULT_ADVERTISED_PORT,
+                Err(error) => return Err(std::io::Error::other(error).into()),
+            };
+            let database_file = profile
+                .as_ref()
+                .map(|profile| format!("dropzone-{profile}.sqlite3"))
+                .unwrap_or_else(|| "dropzone.sqlite3".to_string());
+            let database_path = app.path().app_data_dir()?.join(database_file);
             storage::initialize_database(&database_path)?;
             let identity = std::sync::Arc::new(
-                security::load_or_create_identity().map_err(std::io::Error::other)?,
+                security::load_or_create_identity(profile.as_deref())
+                    .map_err(std::io::Error::other)?,
             );
 
             let application_state = commands::AppState::new(database_path, identity.clone());
@@ -39,11 +77,13 @@ pub fn run() {
                 identity.clone(),
                 security::local_device_name(),
                 pairing_sessions,
+                pairing_port,
             )?;
             discovery::start(
                 app.handle().clone(),
                 discovery_state,
                 identity.device_id.clone(),
+                pairing_port,
             )?;
 
             Ok(())
